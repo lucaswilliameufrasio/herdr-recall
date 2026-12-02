@@ -22,6 +22,8 @@ type shellData struct {
 	Detail   Detail
 	Code     string
 	Expires  string
+	Backup   string
+	Queued   string
 }
 
 // Asset returns an embedded public asset and its content type.
@@ -84,6 +86,26 @@ func RenderErrorPage(w io.Writer, csrf string) error {
 		return err
 	}
 	return tpl.ExecuteTemplate(w, "shell.html", shellData{Name: ProductName, CSRF: csrf, Page: "error"})
+}
+
+// RenderRestoreQueued confirms a request. It does not include the desk or a command.
+func RenderRestoreQueued(w io.Writer, csrf, deviceID, session string) error {
+	tpl, err := shellTemplate()
+	if err != nil {
+		return err
+	}
+	return tpl.ExecuteTemplate(w, "shell.html", shellData{
+		Name: ProductName, CSRF: csrf, Page: "queued", Queued: session, Detail: Detail{ID: deviceID},
+	})
+}
+
+// RenderBackup tells the operator the copy name. It does not reveal a filesystem path.
+func RenderBackup(w io.Writer, csrf, name string) error {
+	tpl, err := shellTemplate()
+	if err != nil {
+		return err
+	}
+	return tpl.ExecuteTemplate(w, "shell.html", shellData{Name: ProductName, CSRF: csrf, Page: "backup", Backup: name})
 }
 
 // RenderEnrollmentCode displays a newly generated code once, without a URL parameter.

@@ -65,7 +65,14 @@ func TestMigrationV1PreservesExistingData(t *testing.T) {
 		t.Fatal("migração perdeu máquina")
 	}
 	var version int
-	if err := store.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 2 {
+	if err := store.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
 		t.Fatal("versão não migrada")
+	}
+	var table string
+	if err := store.db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_diagnostics'`).Scan(&table); err != nil {
+		t.Fatal("diagnóstico sumiu")
+	}
+	if err := store.db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'restore_requests'`).Scan(&table); err != nil {
+		t.Fatal("restauração ausente")
 	}
 }

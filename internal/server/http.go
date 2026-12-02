@@ -39,6 +39,9 @@ const setupForm = `<!DOCTYPE html>
 </main>
 `
 
+const setupTokenField = `<label>Token de setup <input name="setup_token" type="password" autocomplete="off" required></label>
+`
+
 const loginForm = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -53,21 +56,33 @@ const loginForm = `<!DOCTYPE html>
 `
 
 // Options configures one process. Loopback is the bind, not the client.
+// CookieSecure marks the session cookie Secure when TLS ends at a proxy.
+// The process still ignores proxy headers. AccessLog receives one JSON line
+// per request. Nil writes to stdout.
 type Options struct {
-	Now        func() time.Time
-	SetupToken string
-	Loopback   bool
-	TLS        bool
+	Now          func() time.Time
+	SetupToken   string
+	Loopback     bool
+	TLS          bool
+	TLSCert      string
+	TLSKey       string
+	CookieSecure bool
+	AccessLog    io.Writer
 }
 
 // Server is the listener.
 type Server struct {
-	store      *Store
-	nowFn      func() time.Time
-	setupToken string
-	loopback   bool
-	tls        bool
-	handler    http.Handler
+	store        *Store
+	nowFn        func() time.Time
+	setupToken   string
+	loopback     bool
+	tls          bool
+	tlsCert      string
+	tlsKey       string
+	cookieSecure bool
+	accessOut    io.Writer
+	accessMu     sync.Mutex
+	handler      http.Handler
 }
 
 // New builds the routes. It does not bind a port.
@@ -76,11 +91,15 @@ func New(store *Store, opt Options) *Server {
 		opt.Now = time.Now
 	}
 	server := &Server{
-		store:      store,
-		nowFn:      opt.Now,
-		setupToken: opt.SetupToken,
-		loopback:   opt.Loopback,
-		tls:        opt.TLS,
+		store:        store,
+		nowFn:        opt.Now,
+		setupToken:   opt.SetupToken,
+		loopback:     opt.Loopback,
+		tls:          opt.TLS,
+		tlsCert:      opt.TLSCert,
+		tlsKey:       opt.TLSKey,
+		cookieSecure: opt.CookieSecure,
+		accessOut:    opt.AccessLog,
 	}
 	server.handler = server.routes()
 	return server
@@ -92,20 +111,33 @@ func (s *Server) Handler() http.Handler {
 }
 
 // Listen refuses a public address when TLS is off. It does not trust proxy headers.
+// TLS serves only when both certificate paths were set and the key is private.
 func (s *Server) Listen(addr string) error {
 	if err := refuseBind(addr, s.tls); err != nil {
 		return err
 	}
 	s.loopback = loopbackAddr(addr)
 	if s.tls {
-		return fmt.Errorf("TLS exige certificado")
+		if err := ValidateListenerCert(s.tlsCert, s.tlsKey); err != nil {
+			return err
+		}
 	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return s.serve(listener)
+}
+
+func (s *Server) serve(listener net.Listener) error {
 	httpServer := &http.Server{
-		Addr:              addr,
 		Handler:           s.handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	return httpServer.ListenAndServe()
+	if s.tls {
+		return httpServer.ServeTLS(listener, s.tlsCert, s.tlsKey)
+	}
+	return httpServer.Serve(listener)
 }
 
 func refuseBind(addr string, tlsOn bool) error {
@@ -145,14 +177,18 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /assets/{name}", s.asset)
 	mux.HandleFunc("GET /", s.home)
 	mux.HandleFunc("POST /maquinas/codigo", s.createCode)
+	mux.HandleFunc("POST /copias", s.backupCopy)
 	mux.HandleFunc("GET /maquinas/{id}", s.machine)
+	mux.HandleFunc("POST /maquinas/{id}/restaurar", s.queueRestore)
 	mux.HandleFunc("POST /maquinas/{id}/revogar", s.revoke)
 	mux.HandleFunc("POST /v1/devices", s.enroll)
 	mux.HandleFunc("POST /v1/snapshots", s.snapshot)
 	mux.HandleFunc("POST /v1/presence", s.presence)
 	mux.HandleFunc("POST /v1/diagnostics", s.diagnostics)
+	mux.HandleFunc("GET /v1/restores", s.listRestores)
+	mux.HandleFunc("POST /v1/restores/{id}", s.finishRestore)
 	mux.HandleFunc("GET /v1/device", s.showDevice)
-	return mux
+	return s.logAccess(mux)
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
@@ -161,8 +197,31 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(w, "ok")
 }
 
+func (s *Server) setupPage(alert string) string {
+	form := setupForm
+	if s.setupToken != "" {
+		form = strings.Replace(form, "<button", setupTokenField+"<button", 1)
+	}
+	if alert != "" {
+		form = strings.Replace(form, "</form>", alert+"</form>", 1)
+	}
+	return form
+}
+
+func (s *Server) setupOpen(w http.ResponseWriter) bool {
+	if s.setupToken == "" && !s.loopback {
+		writeError(w, statusForbidden, codeForbidden, nil)
+		return false
+	}
+	return true
+}
+
 func (s *Server) setupGet(w http.ResponseWriter, r *http.Request) {
-	if !s.allowSetup(w, r) {
+	if !s.setupOpen(w) {
+		return
+	}
+	if s.setupToken != "" && !fixedEqual(r.Header.Get("X-Setup-Token"), s.setupToken) {
+		writeHTML(w, http.StatusOK, s.setupPage(""))
 		return
 	}
 	_, exists, err := s.store.OperatorHash()
@@ -174,21 +233,28 @@ func (s *Server) setupGet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, statusNotFound, codeNotFound, nil)
 		return
 	}
-	writeHTML(w, http.StatusOK, setupForm)
+	writeHTML(w, http.StatusOK, s.setupPage(""))
 }
 
 func (s *Server) setupPost(w http.ResponseWriter, r *http.Request) {
-	if !s.allowSetup(w, r) {
+	if !s.setupOpen(w) {
 		return
 	}
-	password, ok := s.readPassword(w, r, true)
+	raw, ok := readLimited(w, r, smallMax)
+	if !ok {
+		return
+	}
+	if s.setupToken != "" && !s.presentedSetupToken(r, raw) {
+		writeError(w, statusForbidden, codeForbidden, nil)
+		return
+	}
+	password, ok := s.passwordFrom(w, r, raw, true)
 	if !ok {
 		return
 	}
 	if message, bad := passwordProblem(password); bad {
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
-			form := strings.Replace(setupForm, "</form>", `<p role="alert">`+message+`</p></form>`, 1)
-			writeHTML(w, StatusUnprocessable, form)
+			writeHTML(w, StatusUnprocessable, s.setupPage(`<p role="alert">`+message+`</p>`))
 			return
 		}
 		writeError(w, StatusUnprocessable, codeInvalidParams, []contract.FieldError{{
@@ -325,6 +391,34 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
+func (s *Server) backupCopy(w http.ResponseWriter, r *http.Request) {
+	_, csrf, ok := s.operator(w, r)
+	if !ok {
+		return
+	}
+	if !s.requireCSRF(w, r, csrf) {
+		return
+	}
+	name, err := s.store.Backup(s.now())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, codeUnexpected, nil)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		var buf bytes.Buffer
+		if err := web.RenderBackup(&buf, csrf, name); err != nil {
+			s.panelError(w, csrf)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(statusCreated)
+		_, _ = w.Write(buf.Bytes())
+		return
+	}
+	writeJSON(w, statusCreated, map[string]string{"file": name})
+}
+
 func (s *Server) createCode(w http.ResponseWriter, r *http.Request) {
 	_, csrf, ok := s.operator(w, r)
 	if !ok {
@@ -379,13 +473,16 @@ func (s *Server) machine(w http.ResponseWriter, r *http.Request) {
 		writeError(w, statusNotFound, codeNotFound, nil)
 		return
 	}
+	noteAccess(r, r.PathValue("id"), "", "")
 	var buf bytes.Buffer
+	detail.CSRF = csrf
 	if err := web.RenderDetailPage(&buf, csrf, detail); err != nil {
 		writeError(w, http.StatusInternalServerError, codeUnexpected, nil)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
 }
 
@@ -418,6 +515,7 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 		writeError(w, statusNotFound, codeNotFound, nil)
 		return
 	}
+	noteAccess(r, r.PathValue("id"), "", "")
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -468,6 +566,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, outcome.Status, outcome.Code, nil)
 		return
 	}
+	noteAccess(r, id, "", "")
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, statusCreated, map[string]string{
 		"device_id": id,
@@ -485,10 +584,12 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := contract.ValidateSnapshot(raw); err != nil {
+	snap, err := contract.ValidateSnapshot(raw)
+	if err != nil {
 		writeError(w, StatusUnprocessable, codeInvalidParams, validationFields(err))
 		return
 	}
+	noteAccess(r, "", snap.SnapshotID, snap.BootID)
 	outcome, err := s.store.IngestSnapshot(device.ID, raw, s.now())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, codeUnexpected, nil)
@@ -506,10 +607,12 @@ func (s *Server) presence(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := contract.ValidatePresence(raw); err != nil {
+	presence, err := contract.ValidatePresence(raw)
+	if err != nil {
 		writeError(w, StatusUnprocessable, codeInvalidParams, validationFields(err))
 		return
 	}
+	noteAccess(r, "", "", presence.BootID)
 	outcome, err := s.store.IngestPresence(device.ID, raw, s.now())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, codeUnexpected, nil)
@@ -530,19 +633,20 @@ func (s *Server) showDevice(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) allowSetup(w http.ResponseWriter, r *http.Request) bool {
-	if s.setupToken != "" {
-		if !fixedEqual(r.Header.Get("X-Setup-Token"), s.setupToken) {
-			writeError(w, statusForbidden, codeForbidden, nil)
-			return false
-		}
+func (s *Server) presentedSetupToken(r *http.Request, raw []byte) bool {
+	if fixedEqual(r.Header.Get("X-Setup-Token"), s.setupToken) {
 		return true
 	}
-	if !s.loopback {
-		writeError(w, statusForbidden, codeForbidden, nil)
+	media := r.Header.Get("Content-Type")
+	trimmed := bytes.TrimSpace(raw)
+	if strings.Contains(media, "json") || (len(trimmed) > 0 && trimmed[0] == '{') {
 		return false
 	}
-	return true
+	values, err := url.ParseQuery(string(raw))
+	if err != nil {
+		return false
+	}
+	return fixedEqual(values.Get("setup_token"), s.setupToken)
 }
 
 func (s *Server) operator(w http.ResponseWriter, r *http.Request) (string, string, bool) {
@@ -599,6 +703,7 @@ func (s *Server) authorizeDevice(w http.ResponseWriter, r *http.Request) (device
 		writeError(w, statusUnauthorized, codeDeviceRevoked, nil)
 		return deviceIdentity{}, false
 	}
+	noteAccess(r, device.ID, "", "")
 	return device, true
 }
 
@@ -609,7 +714,7 @@ func (s *Server) setCookie(w http.ResponseWriter, value string, maxAge int) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		Secure:   s.tls,
+		Secure:   s.tls || s.cookieSecure,
 		MaxAge:   maxAge,
 	})
 }
@@ -619,6 +724,10 @@ func (s *Server) readPassword(w http.ResponseWriter, r *http.Request, confirm bo
 	if !ok {
 		return "", false
 	}
+	return s.passwordFrom(w, r, raw, confirm)
+}
+
+func (s *Server) passwordFrom(w http.ResponseWriter, r *http.Request, raw []byte, confirm bool) (string, bool) {
 	media := r.Header.Get("Content-Type")
 	trimmed := bytes.TrimSpace(raw)
 	if strings.Contains(media, "json") || (len(trimmed) > 0 && trimmed[0] == '{') {
@@ -643,7 +752,8 @@ func (s *Server) readPassword(w http.ResponseWriter, r *http.Request, confirm bo
 		return "", false
 	}
 	if confirm && values.Has("password_confirmation") && values.Get("password") != values.Get("password_confirmation") {
-		form := strings.Replace(setupForm, `name="password_confirmation"`, `name="password_confirmation" aria-invalid="true" aria-describedby="confirmation-error"`, 1)
+		form := s.setupPage("")
+		form = strings.Replace(form, `name="password_confirmation"`, `name="password_confirmation" aria-invalid="true" aria-describedby="confirmation-error"`, 1)
 		form = strings.Replace(form, "</form>", `<p id="confirmation-error" role="alert">As senhas não conferem.</p></form>`, 1)
 		writeHTML(w, StatusUnprocessable, form)
 		return "", false

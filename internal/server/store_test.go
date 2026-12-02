@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ func TestOpenCreatesSchemaVersion2(t *testing.T) {
 	if err := store.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 {
+	if version != 3 {
 		t.Fatalf("versão: %d", version)
 	}
 	var mode string
@@ -28,12 +29,31 @@ func TestOpenCreatesSchemaVersion2(t *testing.T) {
 	if mode != "wal" {
 		t.Fatalf("modo: %s", mode)
 	}
-	for _, table := range []string{"operator", "sessions", "enrollment_codes", "boots", "devices", "snapshots", "snapshot_receipts", "presence", "agent_diagnostics"} {
+	for _, table := range []string{"operator", "sessions", "enrollment_codes", "boots", "devices", "snapshots", "snapshot_receipts", "presence", "agent_diagnostics", "restore_requests"} {
 		var name string
 		err := store.db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name)
 		if err != nil {
 			t.Fatalf("tabela %s: %v", table, err)
 		}
+	}
+}
+
+func TestSecondOpenFailsWhileTheFirstHoldsTheDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recall.db")
+	first := openAt(t, path)
+	_, err := Open(path)
+	if err == nil || !strings.Contains(err.Error(), "outra instância") {
+		t.Fatalf("segunda abertura: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -47,7 +67,7 @@ func TestOpenRejectsANewerSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`PRAGMA user_version = 3`); err != nil {
+	if _, err := db.Exec(`PRAGMA user_version = 4`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

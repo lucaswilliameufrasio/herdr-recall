@@ -4,6 +4,11 @@
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <button class="button-secondary" type="submit">Gerar código</button>
 </form>
+<form method="post" action="/copias">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button class="button-secondary" type="submit">Gravar cópia</button>
+</form>
+<p>A cópia fica no mesmo disco do banco e não sobrevive à perda desse disco.</p>
 {{if .Machines}}<ul class="machines">{{range .Machines}}
 <li><a href="/maquinas/{{.ID}}">{{.Name}}</a><p>{{.Freshness}}</p><p>{{.Diagnostics}}</p>{{if .Revoked}}<p class="notice">Agente revogado. A última captura permanece.</p>{{end}}<p>Boot: {{.Boot}} · {{.PaneCount}} panes</p></li>
 {{end}}</ul>{{else}}<p>Nenhuma máquina. Gere um código e instale o agente.</p>{{end}}
@@ -14,6 +19,16 @@
 {{if .Freshness}}<p>{{.Freshness}}</p>{{end}}
 <p>{{.Diagnostics}}</p>
 {{if .Revoked}}<p class="notice">Agente revogado. A última captura permanece.</p>{{end}}
+{{if .HasSnapshot}}
+<form method="post" action="/maquinas/{{.ID}}/restaurar">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="boot" value="{{.Boot}}">
+<label>Sessão do Herdr <input name="session" autocomplete="off" required></label>
+<button class="button-secondary" type="submit">Pedir restauração</button>
+</form>
+<p>O agente desta máquina executa o pedido. O servidor não executa o Herdr.</p>
+{{if .RestoreNote}}<p role="status">{{.RestoreNote}}</p>{{end}}
+{{end}}
 <details class="diagnostic-help"><summary>Diagnosticar envio e conflitos</summary>
 <p>O relato mostra uma leitura anterior, não o estado atual garantido. Sem comunicação, não é possível confirmar o estado atual do envio.</p>
 <ol><li>Na máquina que executa o agente, rode <code>herdr-recall service doctor</code>.</li>

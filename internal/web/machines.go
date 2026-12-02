@@ -44,6 +44,8 @@ type Detail struct {
 	Presence    PresenceChart
 	Revoked     bool
 	Diagnostics string
+	CSRF        string
+	RestoreNote string
 }
 
 // Chart anchors the window on the observed timestamp of the latest received

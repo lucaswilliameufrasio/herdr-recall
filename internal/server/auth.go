@@ -58,10 +58,12 @@ func hashSecret(value string) string {
 }
 
 func fixedEqual(got string, want string) bool {
-	if len(got) != len(want) {
+	if want == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+	sumGot := sha256.Sum256([]byte(got))
+	sumWant := sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(sumGot[:], sumWant[:]) == 1
 }
 
 func validDeviceName(name string) bool {

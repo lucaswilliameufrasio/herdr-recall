@@ -71,6 +71,16 @@ func runDelivery(ctx context.Context, opt CaptureOptions, every time.Duration, l
 						fmt.Fprintln(log, "Não foi possível atualizar o diagnóstico remoto; o painel pode estar desatualizado.")
 						logMu.Unlock()
 					}
+					acted, restoreErr := ApplyRemoteRestores(job, delivery.API, delivery.Token, delivery.Client, nil)
+					if job.Err() == nil && log != nil {
+						logMu.Lock()
+						if restoreErr != nil {
+							fmt.Fprintln(log, "Não foi possível tratar a restauração.")
+						} else if acted > 0 {
+							fmt.Fprintln(log, "O agente tratou um pedido de restauração.")
+						}
+						logMu.Unlock()
+					}
 				}
 				err := drainQueue(job, delivery)
 				if errors.Is(err, ErrDeviceRevoked) {

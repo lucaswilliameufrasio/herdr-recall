@@ -236,5 +236,10 @@ func (s *Store) panelDetail(id, selected string, now time.Time) (web.Detail, boo
 		detail.Presence = web.Chart(observed[0], observed)
 	}
 	detail.Freshness = panelState(now, lastSeen, detail.HasSnapshot, previous, newestHasSnapshot, newestPresent, newestReceived, newestHerdrOK, captured)
+	note, err := s.restoreNote(id)
+	if err != nil {
+		return detail, false, err
+	}
+	detail.RestoreNote = note
 	return detail, true, nil
 }

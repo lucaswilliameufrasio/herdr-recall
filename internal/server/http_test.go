@@ -272,11 +272,19 @@ func TestSetupUsesTheBindNotTheClient(t *testing.T) {
 	token := "setup-token-de-teste"
 	gated := newHarness(t, Options{SetupToken: token, Loopback: true})
 	rec = gated.call(http.MethodGet, "/acesso/setup", nil, nil)
-	mustCode(t, rec, statusForbidden, codeForbidden)
-	if strings.Contains(rec.Body.String(), "<form") {
-		t.Fatal("formulário sem o token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `name="setup_token"`) || strings.Contains(rec.Body.String(), "value=") {
+		t.Fatalf("status %d", rec.Code)
 	}
+	assertNoSecret(t, rec, token)
 	wrong := http.Header{}
+	wrong.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = gated.call(http.MethodPost, "/acesso/setup", []byte("setup_token=outro-token-de-teste&password="+url.QueryEscape(testPassword)), wrong)
+	mustCode(t, rec, statusForbidden, codeForbidden)
+	assertNoSecret(t, rec, "outro-token-de-teste")
+	if count(t, gated.store, `SELECT COUNT(*) FROM operator`) != 0 {
+		t.Fatal("token errado criou operador")
+	}
+	wrong = http.Header{}
 	wrong.Set("X-Setup-Token", "outro-token-de-teste")
 	rec = gated.call(http.MethodPost, "/acesso/setup", []byte(`{"password":"`+testPassword+`"}`), jsonHeader(wrong))
 	mustCode(t, rec, statusForbidden, codeForbidden)
@@ -296,6 +304,21 @@ func TestSetupUsesTheBindNotTheClient(t *testing.T) {
 	}
 	if !strings.Contains(stored, "$12$") || strings.Contains(stored, testPassword) {
 		t.Fatal("bcrypt")
+	}
+}
+
+func TestSetupFormTokenWorksOffLoopback(t *testing.T) {
+	token := "setup-token-de-teste"
+	h := newHarness(t, Options{SetupToken: token})
+	header := http.Header{}
+	header.Set("Content-Type", "application/x-www-form-urlencoded")
+	body := "setup_token=" + url.QueryEscape(token) + "&password=" + url.QueryEscape(testPassword) + "&password_confirmation=" + url.QueryEscape(testPassword)
+	rec := h.call(http.MethodPost, "/acesso/setup", []byte(body), header)
+	mustJSON(t, rec, statusCreated, nil)
+	assertNoSecret(t, rec, token)
+	assertNoSecret(t, rec, testPassword)
+	if count(t, h.store, `SELECT COUNT(*) FROM operator`) != 1 {
+		t.Fatal("formulário não criou o operador")
 	}
 }
 
@@ -373,6 +396,15 @@ func TestLoginCookieDoesNotRenew(t *testing.T) {
 	secureLogin := secure.call(http.MethodPost, "/acesso/entrar", []byte(`{"password":"`+testPassword+`"}`), jsonHeader(nil))
 	mustJSON(t, secureLogin, http.StatusOK, nil)
 	assertCookieFlags(t, secureLogin, true)
+
+	proxied := newHarness(t, Options{Loopback: false, CookieSecure: true, SetupToken: "setup-token-de-teste"})
+	setupHeader := jsonHeader(nil)
+	setupHeader.Set("X-Setup-Token", "setup-token-de-teste")
+	created := proxied.call(http.MethodPost, "/acesso/setup", []byte(`{"password":"`+testPassword+`"}`), setupHeader)
+	mustJSON(t, created, statusCreated, nil)
+	proxiedLogin := proxied.call(http.MethodPost, "/acesso/entrar", []byte(`{"password":"`+testPassword+`"}`), jsonHeader(nil))
+	mustJSON(t, proxiedLogin, http.StatusOK, nil)
+	assertCookieFlags(t, proxiedLogin, true)
 }
 
 func TestHomeEmbedsTheShellAndLogout(t *testing.T) {
@@ -688,7 +720,7 @@ func TestLogoutRequiresCSRF(t *testing.T) {
 
 func TestListenRefusesOffLoopbackWithoutTLS(t *testing.T) {
 	h := newHarness(t, Options{})
-	if err := h.server.Listen("0.0.0.0:8788"); err == nil {
+	if err := h.server.Listen("0.0.0.0:8788"); err == nil || err.Error() != "fora de loopback sem TLS" {
 		t.Fatal("subiu")
 	}
 	if err := refuseBind("192.0.2.10:8788", false); err == nil {

@@ -1,7 +1,11 @@
+# Um container na rede normal do Docker. O processo escuta em 0.0.0.0:8788
+# dentro do container; a porta publicada no host fica só em 127.0.0.1.
+# Um proxy no host usa http://127.0.0.1:${RECALL_PORT:-8788}.
+# Um proxy na mesma rede usa http://recall:8788.
+# Para não publicar porta no host, acrescente deploy/compose.rede.yaml.
 services:
   recall:
     image: ${RECALL_IMAGE:?Defina RECALL_IMAGE com a imagem imutável}
-    network_mode: host
     restart: unless-stopped
     user: "65532:65532"
     read_only: true
@@ -9,9 +13,24 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    environment:
+      RECALL_BIND: 0.0.0.0:8788
+      RECALL_ALLOW_CLEARTEXT: "1"
+      RECALL_COOKIE_SECURE: ${RECALL_COOKIE_SECURE:-1}
+      RECALL_SETUP_TOKEN_FILE: /data/setup-token
+    ports:
+      - "127.0.0.1:${RECALL_PORT:-8788}:8788"
+    expose:
+      - "8788"
     volumes:
       - type: bind
         source: ${RECALL_DATA_DIR:?Defina RECALL_DATA_DIR como caminho absoluto}
         target: /data
         bind:
           create_host_path: false
+    healthcheck:
+      test: ["CMD", "/herdr-recall-server", "--check"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

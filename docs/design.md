@@ -5,7 +5,7 @@
 | Autor | [a preencher] |
 | Data | 2026-11-12 |
 | Status | Draft |
-| Progresso | Itens 1–12 estão implementados e verificados localmente. A implantação e o funcionamento nativo no macOS ainda não foram verificados. |
+| Progresso | Itens 1–12 estão implementados e verificados localmente. Em 2026-11-29 os binários darwin/amd64 e darwin/arm64 compilaram num Linux; a execução nativa no macOS e a notarização continuam sem verificação. |
 | Nome | **herdr-recall** (provisório) |
 | Relação | Produto irmão do `ai-usage-tracker`. Não é uma página dele. Este documento é o registro do desenho. |
 
@@ -48,7 +48,7 @@ O Herdr, nesta máquina, em 2026-11-12, expõe `herdr api snapshot` e `herdr api
 - Histórico minuto a minuto fica na máquina por 48 h (dentro da faixa de 1–2 dias já aceita). O servidor não guarda cada minuto.
 - CLI local imprime a última tabela quando o servidor está fora.
 - Um operador por instalação. Setup uma vez. Cookie para ver o painel. Código de enrolamento para o agente. O token de dispositivo só ingere.
-- Sistema visual retocável num único arquivo de tokens. Superfície clara. Tabela densa e quieta. Um acento para o estado atual.
+- Sistema visual retocável num único arquivo de tokens. Superfície clara por padrão. Quando o sistema pede tema escuro, os papéis semânticos mudam dentro da mesma escala. Tabela densa e quieta. Um acento para o estado atual.
 
 ### Non-Goals
 
@@ -59,7 +59,7 @@ O Herdr, nesta máquina, em 2026-11-12, expõe `herdr api snapshot` e `herdr api
 - O painel e o servidor executarem o argv ou reabrirem pane. Notificação, som, badge e “lembrar depois”.
 - Windows. Root. Linger ligado pelo `install`.
 - Gráfico de uso, série de vaidade, histórico de cada minuto no servidor, apagar remoto das capturas já aceitas (wipe). Revogar para o agente; a última mesa continua no servidor até alguém apagar o arquivo do banco.
-- Tema escuro no v1. O arquivo de tokens deixa o gancho; não se entrega o bloco.
+- Tema escuro de marketing (`#171721`) e qualquer paleta fora da escala stone, tide, clay e brick.
 - Abrir o socket do Herdr para `pane.read`, `pane.scroll`, `agent.read`, `agent.prompt`, `pane.process_info` ou qualquer método que não seja o snapshot já impresso por `herdr api snapshot`. `pane.process_info` devolve pid, mas também `argv` e `cmdline`; não é atalho de casamento no v1.
 - Casar sessão por pid ou por cwd, e ler o registro em disco do Claude, do Grok ou do OpenCode. O v1 não tem esses fixtures. Um PR posterior só começa quando eles existirem, inclusive um procedimento de macOS: esta plataforma não tem `/proc`.
 
@@ -199,9 +199,9 @@ sequenceDiagram
 
 ### Servidor e API
 
-Bind padrão `127.0.0.1:8788` (o tracker usa 8787). HTTP sem TLS só em loopback. Qualquer outro bind sem certificado no listener recusa subir. Não há confiança em `X-Forwarded-Proto` no v1: quem termina TLS noutro processo faz o proxy para o loopback. Cookie `Secure` quando o listener é TLS.
+Bind padrão `127.0.0.1:8788` (o tracker usa 8787). HTTP sem TLS só em loopback, salvo `--allow-cleartext` / `RECALL_ALLOW_CLEARTEXT=1`, que existe para um container: o processo escuta na rede do container e o proxy, no host ou na mesma rede, fala HTTP com ele. Esse modo não é publicação na internet. `--tls-cert` e `--tls-key` juntos fazem o processo terminar TLS; fora de loopback, esse modo não pede `--allow-cleartext`. Os dois arquivos vêm juntos. A chave é um arquivo comum, não um symlink, sem permissão de grupo ou de outros. Um par inválido recusa a subida com `certificado TLS inválido` e a mensagem não inclui a chave. `POST /copias`, com o operador e o CSRF, grava uma cópia consistente por `VACUUM INTO` em `backups/recall-<instante>.db` (modo `0600`) e devolve só o nome. O cliente não escolhe o caminho. `--backup` faz o mesmo com o processo parado e recusa se outra instância segura o banco. Cópia no mesmo disco não sobrevive à perda desse disco. `POST /maquinas/{id}/restaurar`, com o operador e o CSRF, grava um pedido com o nome da sessão do Herdr. O agente busca `GET /v1/restores` com o token da máquina, executa a restauração localmente e informa `done` ou `failed`. O servidor não chama o Herdr. Não há confiança em `X-Forwarded-Proto` no v1. Cookie `Secure` quando o listener é TLS ou quando `--cookie-secure` / `RECALL_COOKIE_SECURE=1` está ligado.
 
-O executável `herdr-recall-server` usa `~/.local/state/herdr-recall-server/server.db` por padrão, com arquivo 0600 e diretório criado em 0700; `--db` escolhe outro arquivo sem alterar permissões de um banco existente, e `--bind` escolhe outro endereço loopback. Nesta implementação o executável escuta somente em loopback; TLS externo pode terminar num proxy para esse listener.
+O executável `herdr-recall-server` usa `~/.local/state/herdr-recall-server/server.db` por padrão, com arquivo 0600 e diretório criado em 0700; `--db` escolhe outro arquivo sem alterar permissões de um banco existente, e `--bind` escolhe outro endereço. Fora de loopback, sem `RECALL_SETUP_TOKEN`, `/acesso/setup` responde 403. Com o token, o formulário pede o campo `setup_token` e a API aceita `X-Setup-Token`.
 
 Operador: uma linha, criada uma vez. Senha com no mínimo 12 caracteres, sem regra de composição, hash bcrypt custo 12 (`golang.org/x/crypto/bcrypt`, já indireto no tracker). Cookie `recall_session`: 32 bytes aleatórios, no servidor só o SHA-256, `HttpOnly`, `SameSite=Strict`, `Path=/`, vida de 12 h sem renovar. Formulários que mudam estado levam token CSRF da sessão. Ingestão não usa cookie; usa `Authorization: Bearer`.
 
@@ -217,7 +217,7 @@ A troca é `POST /v1/devices`, sem cookie e sem bearer. Corpo JSON `{"code":"...
 
 Código malformado (tamanho fora de 8 a 120) ou nome inválido: 422, sem consumir o código. O token de dispositivo só alcança `POST /v1/snapshots`, `POST /v1/presence` e `GET /v1/device`.
 
-Setup: a variável é `RECALL_SETUP_TOKEN` e o cabeçalho é `X-Setup-Token`. Se a variável está definida, `GET` e `POST /acesso/setup` exigem o cabeçalho em qualquer bind, inclusive loopback, com comparação em tempo constante (`fixedEqual` no tracker). Se a variável não está definida, o setup só existe em loopback; fora dele a resposta é 403. Segunda criação, com operador já gravado: 404. A frase do ADR 0003 vale inteira, não só a metade “fora de loopback”.
+Setup: a variável é `RECALL_SETUP_TOKEN` e o cabeçalho é `X-Setup-Token`. Se a variável está definida, `POST /acesso/setup` exige o cabeçalho ou o campo `setup_token` do formulário, em qualquer bind, inclusive loopback, com comparação em tempo constante (`fixedEqual` no tracker). `GET` sem o cabeçalho mostra o formulário e não revela se o operador já existe. Se a variável não está definida, o setup só existe em loopback; fora dele a resposta é 403. Segunda criação, com operador já gravado e credencial certa: 404. A frase do ADR 0003 vale inteira, não só a metade “fora de loopback”.
 
 Rotas:
 
@@ -330,7 +330,7 @@ Princípios, cada um testável:
 
 #### 2. Tokens
 
-Dois níveis, um arquivo, `internal/web/tokens.css`, carregado antes de `components.css`. Nível cru (`--stone-900`, `--tide-700`) e nível semântico (`--color-text`). Template e componente usam só o semântico. Mudar acento, superfície, tipo, raio ou densidade é editar este arquivo.
+Dois níveis, um arquivo, `internal/web/tokens.css`, carregado antes de `components.css`. Nível cru (`--stone-900`, `--tide-700`) e nível semântico (`--color-text`). Template e componente usam só o semântico. Mudar acento, superfície, tipo, raio ou densidade é editar este arquivo. O primeiro `:root` é o tema claro. `@media (prefers-color-scheme: dark)` e `:root[data-theme="dark"]` trocam só os papéis semânticos e definem `color-scheme: dark`. A tela escura é `--stone-900` e o texto é `--stone-25`. Nesse bloco, `--stone-300`, `--stone-700` e `--stone-800` entram em borda, texto desabilitado e superfície; o `:root` claro continua sem apontar para eles.
 
 Os valores crus são deste produto. Não são a escala neutra da Mercury, nem o índigo `#5266eb`, nem o verde `#0a8a6a` do tracker, nem o azul `#0B7BFE` visto no HTML do Geist, nem o cinza `hsl(0 0% …)` do Geist. A escolha é uma pedra quente para a superfície clara e um azul-petróleo único para o estado atual e para a ação primária. Petróleo não é o verde do tracker nem o roxo da Mercury; cabe em “um acento, o resto mudo”, que é o padrão das duas referências, sem usar a tinta delas.
 
@@ -343,13 +343,13 @@ Escala crua:
 | `--stone-50` | `#e7e1d6` | Superfície muda, hover |
 | `--stone-100` | `#d9d1c3` | Pressed de superfície |
 | `--stone-200` | `#c4b9a6` | Fio decorativo |
-| `--stone-300` | `#a89b86` | Não usar em texto nem em borda essencial |
+| `--stone-300` | `#a89b86` | Fora do `:root` claro. No escuro, borda essencial e texto desabilitado |
 | `--stone-400` | `#7d7263` | Borda essencial e marca muda do gráfico |
-| `--stone-500` | `#5e564b` | Texto desabilitado |
-| `--stone-600` | `#474138` | Texto secundário |
-| `--stone-700` | `#322e28` | Não usado em texto no v1; reserva da escala |
-| `--stone-800` | `#221f1b` | Reserva |
-| `--stone-900` | `#141210` | Texto |
+| `--stone-500` | `#5e564b` | Texto desabilitado no claro |
+| `--stone-600` | `#474138` | Texto secundário no claro |
+| `--stone-700` | `#322e28` | Fora do `:root` claro. No escuro, superfície muda e hover |
+| `--stone-800` | `#221f1b` | Fora do `:root` claro. No escuro, superfície |
+| `--stone-900` | `#141210` | Texto no claro; tela no escuro |
 | `--tide-100` | `#e4f0f1` | Lavagem do acento |
 | `--tide-700` | `#1c4e57` | Acento |
 | `--tide-800` | `#163f46` | Acento hover |
@@ -359,7 +359,7 @@ Escala crua:
 | `--brick-100` | `#f8eceb` | Lavagem de erro |
 | `--brick-700` | `#8e2d2d` | Texto de erro |
 
-Papéis semânticos:
+Papéis semânticos do tema claro:
 
 | Token | Aponta para | Onde entra |
 | --- | --- | --- |
@@ -849,7 +849,7 @@ Chaves proibidas, além de qualquer campo desconhecido: as do tracker citadas no
 
 ## Data Model Changes
 
-Arquivo único, SQLite, WAL, `user_version` 2. A versão 1 deste produto migra transacionalmente para a versão 2, preservando os dados existentes; não há migração de produto anterior. Subir um diretório vazio cria o esquema. Não se abre o `data/` do tracker.
+Arquivo único, SQLite, WAL, `user_version` 3. A versão 1 migra para os diagnósticos e a versão 2 ganha `restore_requests`; as duas preservam os dados existentes. Não há migração de produto anterior. Subir um diretório vazio cria o esquema. Não se abre o `data/` do tracker.
 
 ```sql
 CREATE TABLE operator (
@@ -927,7 +927,7 @@ Perda do operador: parar o processo e apagar a linha `operator` e `sessions` no 
 1. **Página nova dentro do tracker.** Reusa enrolamento, sqlite e PWA. Foi recusado porque o contrato do tracker proíbe `cwd` e sessão, e misturar os dois payloads faz o tracker passar a guardar capacidade de retomar conversa. Produtos irmãos, bancos irmãos.
 2. **O agente só fala com o Herdr e o servidor reabre o pane por API.** O Herdr tem `layout.apply`, `pane.focus` e métodos de escrita. Foi recusado: o servidor nunca reabre pane, e um token vazado não pode dirigir a mesa. O painel copia. A pessoa cola.
 3. **Reenviar a mesa a cada 60 s e dispensar a presença.** O mesmo `snapshot_id` seria idempotente e `received_at` mediria vida. Foi recusado porque o escopo aceito manda enviar a mesa quando ela muda, e um corpo de 15 KB por minuto de 10 máquinas é tráfego inútil que ainda carrega cwd e sessão. A presença de ~200 B, sem esses campos, separa “viva” de “mudou”.
-4. **React ou o PWA do tracker, e uma biblioteca de charts.** Foi recusado com o stack. A tela é uma tabela. A única figura é SVG de 15 retângulos. Tema escuro, Geist como fonte e o verde do tracker também foram recusados: o primeiro não está no corte, os outros copiam identidade alheia ou confundem os dois produtos.
+4. **React ou o PWA do tracker, e uma biblioteca de charts.** Foi recusado com o stack. A tela é uma tabela. A única figura é SVG de 15 retângulos. Geist como fonte e o verde do tracker foram recusados porque copiam identidade alheia ou confundem os dois produtos. O tema escuro de marketing (`#171721`) também ficou de fora; quando o sistema pede tema escuro, o painel reusa a escala deste arquivo.
 5. **E-mail de enrolamento pelo mesmo conjunto do tracker.** Foi recusado no v1. O código cabe na tela, ao lado de quem opera. Os quatro provedores ficam anotados só como referência futura.
 
 ## Security & Privacy Considerations
@@ -939,7 +939,7 @@ O id de sessão mais o argv é capacidade de retomar um harness na máquina cert
 | Sessão ou cwd em log, URL ou header | Alta | Log estruturado só com `ts`, `level`, `msg`, `device_id`, `snapshot_id`, `status`, `bytes`, `boot_id`. Teste de redact. GET não leva a mesa em query. |
 | Agente chama `pane.read` ou `agent.prompt` e sobe scrollback | Alta | Um argv: `herdr api snapshot`. Revisão recusa outro método. Teste com fixture que inclui `scroll` e prova que o JSON de saída não o contém. |
 | Falha do Herdr vira mesa vazia e apaga a memória da queda | Alta | Erro de exec não é snapshot. Lista vazia só quando o Herdr devolveu snapshot de verdade. |
-| Cookie roubado lê todas as máquinas | Alta | `HttpOnly`, `SameSite=Strict`, 12 h, `Secure` sob TLS. Fora de loopback, sem TLS o processo não sobe. CSRF nos POST do operador. |
+| Cookie roubado lê todas as máquinas | Alta | `HttpOnly`, `SameSite=Strict`, 12 h, `Secure` sob TLS ou com `--cookie-secure`. Fora de loopback, HTTP sem TLS só com `--allow-cleartext`, na rede privada do proxy. CSRF nos POST do operador. |
 | Token de dispositivo roubado forja mesa | Média | O token não lê. Revogar é 401 e o agente para. A mesa antiga permanece, marcada pelo operador como revogada. |
 | A mesma sessão em dois panes | Média | Os dois ficam com confiança baixa e a frase “A mesma sessão aparece em mais de um pane.” O v1 não marca dois diretórios iguais como ambíguos, porque não casa por cwd. Sem exec, a cola ainda é da pessoa. |
 | 409 em loop | Média | Quarentena local, sem corpo no log. `doctor` lista a contagem. |
@@ -947,7 +947,7 @@ O id de sessão mais o argv é capacidade de retomar um harness na máquina cert
 | launchd reinicia agente revogado | Baixa | Igual ao ADR 0032. `doctor` mostra. No Linux, `RestartPreventExitStatus=3` em `internal/service/service.go` é o que impede o restart; `Restart=on-failure` sozinho não impede. |
 | Presença revela que a máquina está ligada | Baixa | Aceito. Não revela cwd nem sessão. Retenção 15 minutos. |
 
-Se `RECALL_SETUP_TOKEN` está definido, `/acesso/setup` exige `X-Setup-Token` também em loopback. Se não está, o setup só existe em loopback. É a regra do ADR 0003 e de `Server.setup` no tracker, com outro nome de variável. Senha não volta para a tela. Não há conta de IA, prompt ou caminho em variável de ambiente do servidor.
+Se `RECALL_SETUP_TOKEN` ou o arquivo em `RECALL_SETUP_TOKEN_FILE` está definido, `POST /acesso/setup` exige `X-Setup-Token` ou o campo `setup_token`, também em loopback. O arquivo evita pôr o valor no ambiente do container. Se nenhum dos dois está, o setup só existe em loopback. É a regra do ADR 0003 e de `Server.setup` no tracker, com outro nome de variável. Senha não volta para a tela. Não há conta de IA, prompt ou caminho em variável de ambiente do servidor.
 
 ## Observability
 
@@ -969,7 +969,7 @@ Sem stack de métricas. Três sinais:
 
 Rollback: parar o agente (`service uninstall` ou o processo). O servidor conserva a última mesa de cada boot. Parar o servidor não apaga o arquivo SQLite. Não há migração para desfazer além de apagar o diretório de dados deste produto. O tracker não é tocado.
 
-Não há feature flag. O corte é o v1 inteiro, pequeno, atrás do bind local. Não se expõe o listener até o TLS do passo de bind estar certo.
+Não há feature flag. O corte é o v1 inteiro, pequeno. No terminal o bind é local. Num container, `--allow-cleartext` só cobre o trecho até o proxy; o TLS público continua no proxy. Não se publica o HTTP do processo na internet.
 
 ## Open Questions
 
@@ -1002,7 +1002,7 @@ Decisões tomadas aqui, para não voltarem como lacuna, estão em Key Decisions.
 1. Nome de trabalho **herdr-recall**, provisório, uma constante Go. Sem wordmark. Binário do agente: `herdr-recall`. Binário do servidor: `herdr-recall-server`. O pacote pode se chamar `cmd/agent`. O nome instalado não é `agent` (ADR 0025).
 2. O módulo Go é `herdr-recall`. O tracker faz isso: `go.mod` diz `module ai-usage-tracker`, e o caminho `github.com/lucaswilliameufrasio/ai-usage-tracker` é o remote, não o módulo. Não se copia o remote para dentro do `go.mod` “para espelhar”.
 3. Go 1.27.4. O tracker permanece em 1.27.3. `modernc.org/sqlite` v1.61.0 no servidor, puro Go, sem CGO. Agente sem essa dependência. Servidor pode usar `golang.org/x/crypto/bcrypt`.
-4. Bind `127.0.0.1:8788`. TLS obrigatório fora de loopback. Sem header de proxy no v1. `RECALL_SETUP_TOKEN` / `X-Setup-Token` seguem o ADR 0003: definida, o cabeçalho vale também em loopback; ausente, setup só em loopback.
+4. Bind `127.0.0.1:8788`. Fora de loopback, HTTP sem TLS só com `--allow-cleartext`, para o trecho privado até o proxy. `--tls-cert` e `--tls-key` juntos terminam TLS no processo e dispensam essa flag. Sem header de proxy no v1. `RECALL_SETUP_TOKEN` / `X-Setup-Token` seguem o ADR 0003: definida, o cabeçalho vale também em loopback e o formulário aceita `setup_token`; ausente, setup só em loopback. `--cookie-secure` marca o cookie quando o TLS termina no proxy. O listener TLS marca o cookie `Secure` por si.
 5. `boot_id` identifica o boot do kernel e não ordena. A ordem é `boots.first_received_at`, relógio do servidor, gravado uma vez na primeira presença ou no primeiro snapshot aceito. Replay não move esse campo. Evicção e “boot mais novo” usam essa coluna. Não se ordena `boot_id`.
 6. Presença a cada 60 s, sem cwd e sem sessão, retenção 15 minutos pelo `received_at` do servidor. `observed_at` continua o carimbo do agente e o balde da faixa. “Sem sinal” e `last_seen_at` usam `received_at`. `ON CONFLICT DO NOTHING` ainda é 200. Mesa só quando o conjunto muda. Isso não reabre a decisão de não guardar minuto a minuto no servidor.
 7. Falha do Herdr não apaga a última mesa. Com `received_at` novo e `herdr_ok` falso, o texto é “Herdr sem resposta”, não “Mesa estável”. Sem nenhuma linha em `snapshots`, essa frase vem junto de “Nenhum pane nesta captura.” “Boot anterior” só quando a mesa desenhada é uma linha antiga.

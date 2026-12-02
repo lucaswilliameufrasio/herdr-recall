@@ -1,0 +1,6 @@
+# Tira a porta do host. O proxy precisa estar na mesma rede e usar
+# http://recall:8788. Exige Compose v2.24 ou mais novo, pelo !reset.
+#   docker compose -f compose.yaml -f compose.rede.yaml up -d
+services:
+  recall:
+    ports: !reset []

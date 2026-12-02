@@ -53,6 +53,62 @@ func TestContrastMatchesTheTable(t *testing.T) {
 	}
 }
 
+func TestDarkThemeKeepsContrast(t *testing.T) {
+	css := string(readStylesheet(t, "tokens.css"))
+	media := themeBlock(t, css, "@media (prefers-color-scheme: dark)")
+	attr := themeBlock(t, css, `:root[data-theme="dark"]`)
+	mediaProps := declProps(t, media)
+	attrProps := declProps(t, attr)
+	if len(mediaProps) != len(attrProps) {
+		t.Fatal("tema explícito")
+	}
+	for name, value := range mediaProps {
+		if attrProps[name] != value {
+			t.Fatalf("tema explícito %s", name)
+		}
+	}
+	for _, block := range []string{media, attr} {
+		if !strings.Contains(block, "color-scheme: dark") {
+			t.Fatal("color-scheme")
+		}
+		if strings.Contains(block, "#") {
+			t.Fatal("cor crua no tema escuro")
+		}
+	}
+	for name := range semanticRoles {
+		value, ok := mediaProps[name]
+		if !ok {
+			t.Fatalf("papel escuro %s", name)
+		}
+		ref := strings.TrimSuffix(strings.TrimPrefix(value, "var("), ")")
+		if _, known := rawScale[ref]; !known || value != "var("+ref+")" {
+			t.Fatalf("escala %s", name)
+		}
+	}
+	props := rootProps(t, css)
+	for name, value := range mediaProps {
+		props[name] = value
+	}
+	if resolveColor(t, props, "--color-canvas") != "#141210" {
+		t.Fatal("tela")
+	}
+	if resolveColor(t, props, "--color-text") != "#f3efe7" {
+		t.Fatal("texto")
+	}
+	for _, pair := range textPairs {
+		got := contrast(resolveColor(t, props, pair.fg), resolveColor(t, props, pair.bg))
+		if got < pair.min {
+			t.Fatalf("%s / %s abaixo de %.1f", pair.fg, pair.bg, pair.min)
+		}
+	}
+	for _, pair := range uiPairs {
+		got := contrast(resolveColor(t, props, pair.fg), resolveColor(t, props, pair.bg))
+		if got < 3 {
+			t.Fatalf("%s / %s abaixo de 3", pair.fg, pair.bg)
+		}
+	}
+}
+
 func TestReducedMotionZerosTheDuration(t *testing.T) {
 	css := string(readStylesheet(t, "tokens.css"))
 	props := rootProps(t, css)
@@ -138,6 +194,47 @@ func TestComponentsUseOnlySemanticTokens(t *testing.T) {
 	if strings.Contains(string(shell), "<table") || strings.Contains(string(shell), "Nenhuma máquina") {
 		t.Fatal("lista")
 	}
+}
+
+func themeBlock(t *testing.T, css string, marker string) string {
+	t.Helper()
+	at := strings.Index(css, marker)
+	if at < 0 {
+		t.Fatalf("bloco %s", marker)
+	}
+	rest := css[at:]
+	open := strings.Index(rest, "{")
+	if open < 0 {
+		t.Fatal("bloco")
+	}
+	start := open + 1
+	depth := 1
+	for i := start; i < len(rest); i++ {
+		switch rest[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return rest[start:i]
+			}
+		}
+	}
+	t.Fatal("bloco")
+	return ""
+}
+
+func declProps(t *testing.T, block string) map[string]string {
+	t.Helper()
+	props := map[string]string{}
+	decl := regexp.MustCompile(`(?m)^\s*(--[a-z0-9-]+)\s*:\s*([^;]+);`)
+	for _, match := range decl.FindAllStringSubmatch(block, -1) {
+		props[match[1]] = strings.TrimSpace(match[2])
+	}
+	if len(props) == 0 {
+		t.Fatal("tokens escuros")
+	}
+	return props
 }
 
 func readStylesheet(t *testing.T, name string) []byte {

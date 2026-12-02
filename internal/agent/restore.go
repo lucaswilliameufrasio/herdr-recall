@@ -6,8 +6,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"herdr-recall/internal/contract"
 )
@@ -75,30 +73,10 @@ func RejectSession(name string) error {
 	if name == "default" {
 		return ErrDefaultSession
 	}
-	if !sessionNameOK(name) {
+	if !contract.SessionNameOK(name) {
 		return ErrSessionName
 	}
 	return nil
-}
-
-func sessionNameOK(name string) bool {
-	count := utf8.RuneCountInString(name)
-	if count < 1 || count > 64 {
-		return false
-	}
-	for i, r := range name {
-		if r > unicode.MaxASCII {
-			return false
-		}
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			continue
-		}
-		if (r == '-' || r == '_') && i > 0 {
-			continue
-		}
-		return false
-	}
-	return true
 }
 
 func sessionOccupied(raw []byte) (bool, error) {

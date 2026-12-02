@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 )
 
 const (
-	schemaVersion = 2
+	schemaVersion = 3
 	maxBoots      = 14
 	maxReceipts   = 50
 	presenceKeep  = 15 * time.Minute
@@ -32,31 +33,48 @@ type Outcome struct {
 
 // Store is the SQLite file for one installation.
 type Store struct {
-	db *sql.DB
+	db   *sql.DB
+	lock *os.File
+	path string
 }
 
 // Open creates the schema in an empty file. It does not listen.
+// The lock beside the database stays until Close, so a second process exits.
 func Open(path string) (*Store, error) {
+	lock, err := acquireInstance(path)
+	if err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
+		releaseInstance(lock)
 		return nil, fmt.Errorf("abrir sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	store := &Store{db: db}
+	store := &Store{db: db, lock: lock, path: path}
 	if err := store.useWAL(); err != nil {
-		_ = db.Close()
+		_ = store.Close()
 		return nil, err
 	}
 	if err := store.migrate(); err != nil {
-		_ = db.Close()
+		_ = store.Close()
 		return nil, err
 	}
 	return store, nil
 }
 
-// Close closes the database.
+// Close closes the database and releases the instance lock.
 func (s *Store) Close() error {
-	return s.db.Close()
+	if s.db == nil {
+		releaseInstance(s.lock)
+		s.lock = nil
+		return nil
+	}
+	err := s.db.Close()
+	s.db = nil
+	releaseInstance(s.lock)
+	s.lock = nil
+	return err
 }
 
 // CreateDevice inserts one machine. Enrollment checks the name later.
@@ -384,14 +402,29 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("criar esquema: %w", err)
 		}
 	}
-	if _, err := tx.Exec(`CREATE TABLE agent_diagnostics (
+	if version < 2 {
+		if _, err := tx.Exec(`CREATE TABLE agent_diagnostics (
 		device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
 		observed_at TEXT NOT NULL, received_at TEXT NOT NULL,
 		pending_count INTEGER NOT NULL, conflict_count INTEGER NOT NULL
 	)`); err != nil {
-		return fmt.Errorf("criar diagnósticos: %w", err)
+			return fmt.Errorf("criar diagnósticos: %w", err)
+		}
 	}
-	if _, err := tx.Exec(`PRAGMA user_version = 2`); err != nil {
+	if version < 3 {
+		if _, err := tx.Exec(`CREATE TABLE restore_requests (
+		id TEXT PRIMARY KEY,
+		device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+		boot_id TEXT NOT NULL,
+		session_name TEXT NOT NULL,
+		status TEXT NOT NULL CHECK (status IN ('pending', 'claimed', 'done', 'failed')),
+		created_at TEXT NOT NULL,
+		finished_at TEXT
+	)`); err != nil {
+			return fmt.Errorf("criar restaurações: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 3`); err != nil {
 		return fmt.Errorf("gravar versão: %w", err)
 	}
 	return tx.Commit()

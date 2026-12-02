@@ -88,3 +88,59 @@
     --duration-fast: 0ms;
   }
 }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --color-canvas: var(--stone-900);
+    --color-surface: var(--stone-800);
+    --color-surface-muted: var(--stone-700);
+    --color-surface-hover: var(--stone-700);
+    --color-surface-pressed: var(--stone-600);
+    --color-selected: var(--tide-900);
+    --color-caution-wash: var(--clay-700);
+    --color-danger-wash: var(--brick-700);
+    --color-text: var(--stone-25);
+    --color-text-secondary: var(--stone-100);
+    --color-text-disabled: var(--stone-300);
+    --color-text-accent: var(--tide-100);
+    --color-text-caution: var(--clay-100);
+    --color-text-danger: var(--brick-100);
+    --color-on-accent: var(--stone-900);
+    --color-accent: var(--tide-100);
+    --color-accent-hover: var(--stone-0);
+    --color-accent-pressed: var(--stone-50);
+    --color-focus: var(--tide-100);
+    --color-line: var(--stone-400);
+    --color-line-strong: var(--stone-300);
+    --color-chart-current: var(--tide-100);
+    --color-chart-muted: var(--stone-400);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-canvas: var(--stone-900);
+  --color-surface: var(--stone-800);
+  --color-surface-muted: var(--stone-700);
+  --color-surface-hover: var(--stone-700);
+  --color-surface-pressed: var(--stone-600);
+  --color-selected: var(--tide-900);
+  --color-caution-wash: var(--clay-700);
+  --color-danger-wash: var(--brick-700);
+  --color-text: var(--stone-25);
+  --color-text-secondary: var(--stone-100);
+  --color-text-disabled: var(--stone-300);
+  --color-text-accent: var(--tide-100);
+  --color-text-caution: var(--clay-100);
+  --color-text-danger: var(--brick-100);
+  --color-on-accent: var(--stone-900);
+  --color-accent: var(--tide-100);
+  --color-accent-hover: var(--stone-0);
+  --color-accent-pressed: var(--stone-50);
+  --color-focus: var(--tide-100);
+  --color-line: var(--stone-400);
+  --color-line-strong: var(--stone-300);
+  --color-chart-current: var(--tide-100);
+  --color-chart-muted: var(--stone-400);
+}
