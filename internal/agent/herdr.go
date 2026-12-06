@@ -131,8 +131,8 @@ func Capture(ctx context.Context, opt CaptureOptions) (CaptureResult, error) {
 	} else if haveBaseline {
 		paneCount = len(baseline.Panes)
 	}
-	if paneCount > 128 {
-		paneCount = 128
+	if paneCount > 512 {
+		paneCount = 512
 	}
 
 	observed := contract.FormatTime(now)
@@ -304,7 +304,7 @@ func ParseSnapshot(raw []byte) ([]contract.Pane, []contract.Layout, error) {
 	if snap.Panes == nil || snap.Workspaces == nil || snap.Tabs == nil {
 		return nil, nil, errors.New("mesa ausente")
 	}
-	if len(snap.Panes) > 128 {
+	if len(snap.Panes) > 512 {
 		return nil, nil, errors.New("mesa grande demais")
 	}
 	workspaces := map[string]string{}

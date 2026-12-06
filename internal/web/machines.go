@@ -14,6 +14,7 @@ type Machine struct {
 	PaneCount   int
 	Revoked     bool
 	Diagnostics string
+	DeskNotice  string
 }
 
 type Boot struct {
@@ -44,6 +45,7 @@ type Detail struct {
 	Presence    PresenceChart
 	Revoked     bool
 	Diagnostics string
+	DeskNotice  string
 	CSRF        string
 	RestoreNote string
 }

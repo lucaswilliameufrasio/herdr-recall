@@ -12,6 +12,8 @@ import (
 	"herdr-recall/internal/contract"
 )
 
+const deskCheckBudget = 1500 * time.Millisecond
+
 // reportDiagnostics is best-effort: it never alters the durable FIFO. A failed
 // or disconnected report eventually becomes stale on the server.
 func reportDiagnostics(ctx context.Context, opt deliveryOptions) error {
@@ -28,11 +30,21 @@ func reportDiagnostics(ctx context.Context, opt deliveryOptions) error {
 	if queueErr != nil || conflictErr != nil {
 		return errDelivery
 	}
+	var deskHidden *int
+	if opt.Desk != nil {
+		deskCtx, cancelDesk := context.WithTimeout(ctx, deskCheckBudget)
+		count, complete := opt.Desk(deskCtx)
+		cancelDesk()
+		if complete {
+			deskHidden = &count
+		}
+	}
 	report := struct {
 		ObservedAt    string `json:"observed_at"`
 		PendingCount  int    `json:"pending_count"`
 		ConflictCount int    `json:"conflict_count"`
-	}{contract.FormatTime(observed), len(queue.Items), len(conflicts.Items)}
+		DeskHidden    *int   `json:"desk_hidden,omitempty"`
+	}{contract.FormatTime(observed), len(queue.Items), len(conflicts.Items), deskHidden}
 	body, err := json.Marshal(report)
 	if err != nil {
 		return errDelivery

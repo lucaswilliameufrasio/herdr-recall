@@ -65,12 +65,14 @@ Depois de instalada, a v0.4.0 se atualiza sozinha com `herdr-recall update` (`--
 |---|---|
 | Começo | `setup`, `enroll`, `status` (resumo com os checks do doctor; `--json`) |
 | Mesa | `latest` (`--json`, `--workspace`, `--harness`), `history` e `history show N`, `restore --session NOME [--plan] [--from N]`, `capture` |
-| Agente e diagnóstico | `service install/uninstall/doctor`, `run`, `verify [--send]`, `queue` (só metadados da fila e da quarentena), `logs [-f]`, `config [show/path]` |
+| Agente e diagnóstico | `doctor`, `service install/uninstall/doctor`, `run`, `verify [--send]`, `queue` (só metadados da fila e da quarentena), `logs [-f]`, `config [show/path]` |
 | Manutenção | `update`, `uninstall [--dry-run] [--purge]`, `version`, `completion bash/zsh/fish` |
 
 Uso inválido sai com código 2. `status` e `queue` saem com 1 quando há falha ou quarentena. Fora de um terminal, as cores somem; `NO_COLOR` também as desliga.
 
 Para o autocompletar no Fish: `herdr-recall completion fish > ~/.config/fish/completions/herdr-recall.fish`.
+
+Para gravar, a cada 10 minutos, o comando que reabre a sessão de cada aba, consulte [registrar sessões](docs/record-sessions.md).
 
 ### Primeira execução na mesma máquina
 
@@ -95,6 +97,8 @@ Com o checkout limpo e o commit desejado já revisado, `sh scripts/package-relea
 `herdr-recall-server` usa por padrão o banco privado `~/.local/state/herdr-recall-server/server.db` e aceita `--bind` e `--db`. Sem `--allow-cleartext`, o listener sem TLS fica restrito a loopback. `--tls-cert` e `--tls-key` juntos fazem o processo terminar TLS; nesse caso o bind fora de loopback não precisa de `--allow-cleartext` e o cookie sai `Secure`. A chave tem de ser um arquivo comum, sem ser symlink, e sem permissão de grupo ou de outros. Um par inválido recusa a subida com `certificado TLS inválido`, sem repetir a chave. `--cookie-secure` (ou `RECALL_COOKIE_SECURE=1`) marca o cookie como `Secure` quando o TLS termina no proxy. `--check` sem URL consulta `http://127.0.0.1:<porta>/healthz`, com a porta de `--bind` ou `RECALL_BIND` (`0.0.0.0` e `::` continuam no loopback). `--backup` grava `backups/recall-<instante>.db` ao lado de um banco parado e imprime só o nome do arquivo. Se o servidor estiver no ar, o comando recusa. No painel, **Gravar cópia** faz a mesma cópia com o processo ligado. A cópia fica no mesmo disco. `--check` fala HTTP e não abre uma sessão TLS. `--check http://127.0.0.1:8788/healthz` faz a mesma consulta numa URL explícita e sai. O painel fica claro por padrão e escuro quando o sistema pede `prefers-color-scheme: dark`.
 
 `herdr-recall capture` grava uma captura local e para. Não fala com o servidor.
+
+`herdr-recall doctor` confere se o status publicado de cada aba acompanha a tela. Uma aba publicada como `unknown` com a tela classificável não dispara a notificação de fim de turno. Com o agente enrolado, o painel da máquina mostra essa contagem e indica o comando para rodar na máquina. `herdr-recall service doctor` continua sendo o diagnóstico do serviço, da fila e do servidor.
 
 `herdr-recall service install` exige configuração e token do enrolamento, e liga um serviço de usuário que captura a cada 60 s, grava antes da rede e envia a fila em ordem. `herdr-recall service doctor` verifica o serviço, a configuração, `/healthz` e a autorização do dispositivo; `service install --dry-run` valida os arquivos sem instalar a unidade.
 

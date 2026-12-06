@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""Record the resume command for every harness Herdr shows in a pane.
+
+Herdr 0.9.3's snapshot does not return the stored session, and
+report-agent-session succeeds with an empty body. The resume argv follows
+Herd's own planner. Session identity is recorded without a lifecycle state,
+so screen detection keeps owning idle, working, and blocked.
+A harness that is not in that planner still counts when its process carries
+a session flag. A pane is skipped unless exactly one session belongs to it.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+from collections import Counter
+from pathlib import Path
+
+ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+SESSION_FLAGS = ("--conversation", "--resume", "--session", "--thread")
+
+# Canonical executable and resume shape from Herdr's agent resume planner.
+EXECUTABLES = {
+    "claude": "claude",
+    "codex": "codex",
+    "copilot": "copilot",
+    "devin": "devin",
+    "droid": "droid",
+    "kimi": "kimi",
+    "mastracode": "mastracode",
+    "pi": "pi",
+    "omp": "omp",
+    "hermes": "hermes",
+    "opencode": "opencode",
+    "qodercli": "qodercli",
+    "qwen": "qwen",
+    "kilo": "kilo",
+    "cursor": "cursor-agent",
+    "agy": "agy",
+    "antigravity": "agy",
+    "grok": "grok",
+    "letta": "letta",
+}
+
+FORMS = {
+    "claude": ("flag", "--resume"),
+    "codex": ("subcommand", "resume"),
+    "copilot": ("equals", "--resume"),
+    "devin": ("flag", "--resume"),
+    "droid": ("flag", "--resume"),
+    "kimi": ("flag", "--session"),
+    "mastracode": ("flag", "--thread"),
+    "pi": ("flag", "--session"),
+    "omp": ("equals", "--resume"),
+    "hermes": ("flag", "--resume"),
+    "opencode": ("flag", "--session"),
+    "qodercli": ("flag", "--resume"),
+    "qwen": ("flag", "--resume"),
+    "kilo": ("flag", "--session"),
+    "cursor": ("flag", "--resume"),
+    "agy": ("flag", "--conversation"),
+    "antigravity": ("flag", "--conversation"),
+    "grok": ("flag", "--resume"),
+    "letta": ("conversation", "--conversation"),
+}
+
+
+def herdr_json(*args):
+    completed = subprocess.run(
+        ["herdr", *args],
+        text=True,
+        timeout=15,
+        capture_output=True,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError("O Herdr não aceitou o comando.")
+    if not completed.stdout.strip():
+        return {}
+    try:
+        response = json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise RuntimeError("O Herdr não aceitou o comando.") from error
+    if isinstance(response, dict) and "error" in response and "result" not in response:
+        raise RuntimeError("O Herdr não aceitou o comando.")
+    return response
+
+
+def encode_public_number(number):
+    """Encode a Herdr public pane number the way live pane ids do."""
+    if number == 0:
+        return "0"
+    characters = []
+    remaining = number
+    while remaining > 0:
+        remaining, remainder = divmod(remaining, 32)
+        if remainder == 0:
+            characters.append(ALPHABET[0])
+            remaining -= 1
+        else:
+            characters.append(ALPHABET[remainder])
+    characters.reverse()
+    return "".join(characters)
+
+
+def session_file():
+    payload = herdr_json("session", "list", "--json")
+    sessions = payload.get("sessions") or []
+    chosen = None
+    for session in sessions:
+        if session.get("running"):
+            chosen = session
+            break
+    if chosen is None:
+        raise RuntimeError("O Herdr não aceitou o comando.")
+    directory = chosen.get("session_dir")
+    if not directory:
+        raise RuntimeError("O Herdr não aceitou o comando.")
+    return Path(directory) / "session.json"
+
+
+def load_stored(path):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError("O Herdr não aceitou o comando.") from error
+    stored = {}
+    for workspace in data.get("workspaces") or []:
+        workspace_id = workspace.get("id")
+        numbers = workspace.get("public_pane_numbers") or {}
+        if not workspace_id or not isinstance(numbers, dict):
+            continue
+        for tab in workspace.get("tabs") or []:
+            panes = tab.get("panes") or {}
+            if not isinstance(panes, dict):
+                continue
+            for pane_key, pane in panes.items():
+                if not isinstance(pane, dict):
+                    continue
+                resume = pane.get("agent_resume")
+                public = numbers.get(str(pane_key))
+                if not isinstance(resume, dict) or public is None:
+                    continue
+                pane_id = f"{workspace_id}:p{encode_public_number(int(public))}"
+                stored[pane_id] = resume
+    return stored
+
+
+def command_names(process):
+    names = []
+    for key in ("name", "argv0"):
+        raw = process.get(key) or ""
+        if raw:
+            names.append(Path(str(raw)).name)
+    argv = process.get("argv") or []
+    if argv:
+        names.append(Path(str(argv[0])).name)
+    return names
+
+
+def flag_value(argv, flag):
+    for index, item in enumerate(argv):
+        if item != flag:
+            continue
+        if index + 1 >= len(argv):
+            return None
+        value = str(argv[index + 1])
+        if not value or value.startswith("-"):
+            return None
+        return value
+    return None
+
+
+def equals_value(argv, flag):
+    prefix = flag + "="
+    for item in argv:
+        if not item.startswith(prefix):
+            continue
+        value = item[len(prefix):]
+        if not value or value.startswith("-"):
+            return None
+        return value
+    return None
+
+
+def process_is_agent(agent, process):
+    label = str(agent).lower()
+    accepted = {label}
+    executable = EXECUTABLES.get(label)
+    if executable:
+        accepted.add(executable)
+    if label in {"agy", "antigravity"}:
+        accepted.update({"agy", "antigravity"})
+    if label == "cursor":
+        accepted.update({"cursor", "cursor-agent"})
+    for name in command_names(process):
+        if name in accepted:
+            return True
+    return False
+
+
+def parse_session(argv):
+    if len(argv) >= 3 and argv[1] == "resume":
+        session_id = argv[2]
+        if session_id and not session_id.startswith("-"):
+            return session_id, "subcommand", "resume"
+    conversation = flag_value(argv, "--conversation")
+    extra_agent = flag_value(argv, "--agent")
+    if conversation == "default" and extra_agent:
+        return f"default:{extra_agent}", "conversation", "--conversation"
+    for flag in SESSION_FLAGS:
+        value = flag_value(argv, flag)
+        if value is not None:
+            return value, "flag", flag
+        value = equals_value(argv, flag)
+        if value is not None:
+            return value, "equals", flag
+    return None
+
+
+def environ_value(pid, key):
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    prefix = key.encode() + b"="
+    for item in raw.split(b"\0"):
+        if item.startswith(prefix):
+            return item[len(prefix):].decode("utf-8", "replace")
+    return None
+
+
+def claude_store(process):
+    pid = process.get("pid")
+    config = environ_value(pid, "CLAUDE_CONFIG_DIR")
+    if config:
+        root = Path(config)
+    else:
+        root = Path.home() / ".claude"
+    path = root / "sessions" / f"{pid}.json"
+    try:
+        metadata = json.loads(path.read_text())
+        session_id = str(uuid.UUID(str(metadata["sessionId"])))
+        if int(metadata["pid"]) != int(pid):
+            return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return session_id
+
+
+def load_grok_sessions():
+    path = Path.home() / ".grok" / "active_sessions.json"
+    found = {}
+    ambiguous = set()
+    try:
+        items = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError, TypeError):
+        return {}
+    if not isinstance(items, list):
+        return {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            pid = int(item.get("pid"))
+        except (TypeError, ValueError):
+            continue
+        session_id = str(item.get("session_id") or "")
+        if not session_id:
+            continue
+        previous = found.get(pid)
+        if previous is None:
+            found[pid] = session_id
+            continue
+        if previous != session_id:
+            ambiguous.add(pid)
+    for pid in ambiguous:
+        found.pop(pid, None)
+    return found
+
+
+def program_path(process):
+    argv = process.get("argv") or []
+    if argv and str(argv[0]).startswith("/"):
+        return str(argv[0])
+    try:
+        return os.readlink(f"/proc/{process.get('pid')}/exe")
+    except OSError:
+        if argv:
+            return str(argv[0])
+        return "opencode"
+
+
+def opencode_store(process):
+    cwd = process.get("cwd")
+    if not cwd:
+        return None
+    try:
+        completed = subprocess.run(
+            [program_path(process), "session", "list", "--format", "json", "--max-count", "2"],
+            cwd=cwd,
+            text=True,
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0 or not completed.stdout.strip():
+        return None
+    try:
+        listed = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(listed, list) or len(listed) != 1:
+        return None
+    item = listed[0]
+    if not isinstance(item, dict):
+        return None
+    session_id = item.get("id")
+    if not isinstance(session_id, str) or not session_id or session_id.startswith("-"):
+        return None
+    if len(session_id) > 512:
+        return None
+    return session_id
+
+
+def canonical_resume(agent, parsed, argv):
+    session_id, observed_style, observed_flag = parsed
+    if not session_id.strip() or len(session_id) > 512:
+        return None
+    executable = EXECUTABLES.get(agent)
+    if executable is None and argv:
+        executable = Path(argv[0]).name
+    if not executable:
+        return None
+    form = FORMS.get(agent)
+    if form is None:
+        style, flag = observed_style, observed_flag
+    else:
+        style, flag = form
+    if style == "flag":
+        return [executable, flag, session_id]
+    if style == "equals":
+        return [executable, f"{flag}={session_id}"]
+    if style == "subcommand":
+        return [executable, flag, session_id]
+    if style == "conversation":
+        if session_id.startswith("default:"):
+            agent_id = session_id.split(":", 1)[1]
+            if not agent_id:
+                return None
+            return [executable, "--conversation", "default", "--agent", agent_id]
+        return [executable, "--conversation", session_id]
+    return None
+
+
+def session_for_process(agent, process, grok_sessions):
+    if not process_is_agent(agent, process):
+        return None
+    argv = [str(item) for item in (process.get("argv") or [])]
+    parsed = parse_session(argv)
+    label = str(agent).lower()
+    if parsed is None and label == "claude":
+        session_id = claude_store(process)
+        if session_id is not None:
+            parsed = (session_id, "flag", "--resume")
+    if parsed is None and label == "grok":
+        try:
+            session_id = grok_sessions.get(int(process.get("pid")))
+        except (TypeError, ValueError):
+            session_id = None
+        if session_id:
+            parsed = (session_id, "flag", "--resume")
+    if parsed is None and label == "opencode":
+        session_id = opencode_store(process)
+        if session_id is not None:
+            parsed = (session_id, "flag", "--session")
+    if parsed is None:
+        return None
+    resume = canonical_resume(label, parsed, argv)
+    if resume is None:
+        return None
+    return parsed[0], resume
+
+
+def pane_session(pane_id, agent, grok_sessions):
+    try:
+        payload = herdr_json("pane", "process-info", "--pane", pane_id)
+        process_info = payload["result"]["process_info"]
+    except (RuntimeError, ValueError, KeyError, subprocess.SubprocessError, OSError):
+        return None
+    matches = []
+    for process in process_info.get("foreground_processes") or []:
+        found = session_for_process(agent, process, grok_sessions)
+        if found is not None:
+            matches.append(found)
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def same_resume(stored, agent, resume):
+    if not isinstance(stored, dict):
+        return False
+    if stored.get("agent") != agent:
+        return False
+    return list(stored.get("argv") or []) == list(resume)
+
+
+def is_harness(pane):
+    agent = pane.get("agent")
+    if not isinstance(agent, str):
+        return False
+    if not agent.strip():
+        return False
+    return True
+
+
+def classify(snapshot, stored, grok_sessions):
+    pending = [pane for pane in snapshot if is_harness(pane)]
+    discoveries = []
+    for pane in pending:
+        discoveries.append((pane, pane_session(pane["pane_id"], pane["agent"], grok_sessions)))
+    counts = Counter()
+    for pane, found in discoveries:
+        if found is None:
+            continue
+        counts[(str(pane["agent"]).lower(), found[0])] += 1
+    already = []
+    ready = []
+    unmatched = []
+    for pane, found in discoveries:
+        if found is None:
+            unmatched.append(pane)
+            continue
+        session_id, resume = found
+        if counts[(str(pane["agent"]).lower(), session_id)] != 1:
+            unmatched.append(pane)
+            continue
+        if same_resume(stored.get(pane["pane_id"]), pane["agent"], resume):
+            already.append(pane)
+            continue
+        ready.append((pane, session_id, resume))
+    return already, ready, unmatched
+
+
+def apply_ready(ready, stored_path, grok_sessions):
+    written = []
+    for pane, session_id, resume in ready:
+        pane_id = pane["pane_id"]
+        try:
+            current = pane_session(pane_id, pane["agent"], grok_sessions)
+            if current is None or current[0] != session_id:
+                print(f"Preservado: {pane_id} mudou de sessão.")
+                continue
+            herdr_json(
+                "pane",
+                "report-agent-session",
+                pane_id,
+                "--source",
+                "manual-restore",
+                "--agent",
+                pane["agent"],
+                "--agent-session-id",
+                session_id,
+                "--",
+                *resume,
+            )
+        except (RuntimeError, ValueError, subprocess.SubprocessError, OSError):
+            print(f"Não confirmado: {pane_id}")
+            continue
+        written.append((pane, resume))
+    # report-agent can return before session.json shows the new resume.
+    deadline = time.monotonic() + 2
+    missing = list(written)
+    confirmed = 0
+    while True:
+        stored_after = load_stored(stored_path)
+        confirmed = 0
+        missing = []
+        for pane, resume in written:
+            if same_resume(stored_after.get(pane["pane_id"]), pane["agent"], resume):
+                confirmed += 1
+            else:
+                missing.append(pane)
+        if not missing or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    for pane in missing:
+        print(f"Não confirmado: {pane['pane_id']}")
+    print(f"Registros confirmados: {confirmed}")
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode not in {"preview", "apply"}:
+        sys.exit("Use preview ou apply.")
+    snapshot = herdr_json("api", "snapshot")["result"]["snapshot"]["agents"]
+    path = session_file()
+    stored = load_stored(path)
+    grok_sessions = load_grok_sessions()
+    already, ready, unmatched = classify(snapshot, stored, grok_sessions)
+    print(f"Já registrados: {len(already)}")
+    print(f"Prontos: {len(ready)}")
+    for pane, session_id, _resume in ready:
+        print(f"{pane['pane_id']} {pane['agent']} {session_id[:8]}")
+    print(f"Sem correspondência única: {len(unmatched)}")
+    if mode == "apply":
+        apply_ready(ready, path, grok_sessions)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, KeyError, subprocess.SubprocessError, OSError):
+        sys.exit("O Herdr não aceitou o comando.")

@@ -44,6 +44,9 @@ func RunConnected(ctx context.Context, opt CaptureOptions, home string, every ti
 		GOOS:              opt.GOOS,
 		DirSync:           opt.DirSync,
 		ReportDiagnostics: true,
+		Desk: func(ctx context.Context) (int, bool) {
+			return DeskHidden(ctx, RunHerdr)
+		},
 	})
 }
 

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	schemaVersion = 3
+	schemaVersion = 4
 	maxBoots      = 14
 	maxReceipts   = 50
 	presenceKeep  = 15 * time.Minute
@@ -424,7 +424,12 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("criar restaurações: %w", err)
 		}
 	}
-	if _, err := tx.Exec(`PRAGMA user_version = 3`); err != nil {
+	if version < 4 {
+		if _, err := tx.Exec(`ALTER TABLE agent_diagnostics ADD COLUMN desk_hidden INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("criar conferência da mesa: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 4`); err != nil {
 		return fmt.Errorf("gravar versão: %w", err)
 	}
 	return tx.Commit()

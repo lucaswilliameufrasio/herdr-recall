@@ -36,6 +36,9 @@ type deliveryOptions struct {
 	DirSync           func(string) error
 	Client            *http.Client
 	ReportDiagnostics bool
+	// Desk counts panes whose published status hides a classifiable screen.
+	// complete is false when the check does not finish. Nil skips the check.
+	Desk func(context.Context) (hidden int, complete bool)
 }
 
 // drainQueue leaves unacknowledged work on disk. Only one sender owns the FIFO

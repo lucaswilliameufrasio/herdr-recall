@@ -117,6 +117,9 @@ func TestMigrationV2AddsRestoreRequests(t *testing.T) {
 	if _, err := db.Exec(`DROP TABLE restore_requests`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`ALTER TABLE agent_diagnostics DROP COLUMN desk_hidden`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`PRAGMA user_version = 2`); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +132,7 @@ func TestMigrationV2AddsRestoreRequests(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = upgraded.Close() })
 	var version int
-	if err := upgraded.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
+	if err := upgraded.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 4 {
 		t.Fatal(version)
 	}
 	if count(t, upgraded, `SELECT COUNT(*) FROM devices WHERE id='old'`) != 1 {

@@ -28,7 +28,7 @@ const (
 	NodeSplit              = "split"
 	SplitRight             = "right"
 	SplitDown              = "down"
-	maxPanes               = 128
+	maxPanes               = 512
 	maxLabelRunes          = 80
 	maxIDRunes             = 80
 	maxCwdBytes            = 1024

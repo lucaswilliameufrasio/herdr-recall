@@ -74,7 +74,7 @@ func (s *Store) panelMachines(now time.Time) ([]web.Machine, error) {
 		if err != nil {
 			return nil, err
 		}
-		machine := web.Machine{ID: device.id, Name: device.name, Boot: "—", Freshness: detail.Freshness, Revoked: detail.Revoked, Diagnostics: detail.Diagnostics}
+		machine := web.Machine{ID: device.id, Name: device.name, Boot: "—", Freshness: detail.Freshness, Revoked: detail.Revoked, Diagnostics: detail.Diagnostics, DeskNotice: detail.DeskNotice}
 		if detail.HasSnapshot {
 			machine.Boot = detail.Boot
 			machine.PaneCount = len(detail.Panes)
@@ -97,9 +97,9 @@ func (s *Store) panelDetail(id, selected string, now time.Time) (web.Detail, boo
 	detail := web.Detail{ID: id, Name: name, Revoked: revoked.Valid}
 	detail.Diagnostics = "Estado da fila e quarentena indisponível; consulte o doctor na máquina."
 	var observedAt, receivedAt string
-	var pendingCount, conflictCount int
-	err = s.db.QueryRow(`SELECT observed_at, received_at, pending_count, conflict_count FROM agent_diagnostics WHERE device_id=?`, id).
-		Scan(&observedAt, &receivedAt, &pendingCount, &conflictCount)
+	var pendingCount, conflictCount, deskHidden int
+	err = s.db.QueryRow(`SELECT observed_at, received_at, pending_count, conflict_count, desk_hidden FROM agent_diagnostics WHERE device_id=?`, id).
+		Scan(&observedAt, &receivedAt, &pendingCount, &conflictCount, &deskHidden)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return detail, false, err
 	}
@@ -114,6 +114,7 @@ func (s *Store) panelDetail(id, selected string, now time.Time) (web.Detail, boo
 			state = "Antigo ou relógio divergente"
 		}
 		detail.Diagnostics = fmt.Sprintf("%s: %d itens pendentes, %d em quarentena; observado em %s UTC. Contagens podem ter mudado; confirme com o doctor.", state, pendingCount, conflictCount, observed.UTC().Format("2006-01-02 15:04:05"))
+		detail.DeskNotice = deskNotice(deskHidden)
 	}
 	rows, err := s.db.Query(`SELECT boot_id, first_received_at FROM boots WHERE device_id=? ORDER BY first_received_at DESC, boot_id ASC`, id)
 	if err != nil {
@@ -242,4 +243,14 @@ func (s *Store) panelDetail(id, selected string, now time.Time) (web.Detail, boo
 	}
 	detail.RestoreNote = note
 	return detail, true, nil
+}
+
+func deskNotice(hidden int) string {
+	if hidden == 1 {
+		return "1 aba publicada como unknown com a tela classificável. A notificação de fim de turno não dispara. Na máquina, rode herdr-recall doctor."
+	}
+	if hidden > 1 {
+		return fmt.Sprintf("%d abas publicadas como unknown com a tela classificável. A notificação de fim de turno não dispara. Na máquina, rode herdr-recall doctor.", hidden)
+	}
+	return ""
 }
