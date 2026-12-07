@@ -70,9 +70,9 @@ O checksum detecta corrupção, mas não protege contra substituição da releas
 
 ## Imagem
 
-`ghcr.io/lucaswilliameufrasio/herdr-recall:$tag`
+\`ghcr.io/lucaswilliameufrasio/herdr-recall:$tag\`
 
-A publicação desta release envia essa tag com linux/amd64 e linux/arm64. `RECALL_IMAGE` no servidor deve ser o digest impresso pelo workflow.
+A publicação desta release envia essa tag com linux/amd64 e linux/arm64. \`RECALL_IMAGE\` no servidor deve ser o digest impresso pelo workflow.
 
 ## Downloads
 
