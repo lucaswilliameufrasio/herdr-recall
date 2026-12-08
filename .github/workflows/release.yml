@@ -1,0 +1,20 @@
+name: Release
+
+# Push em main: se o VERSION ainda não tem tag, cria a tag e publica.
+# Push de tag: publica direto.
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: lucaswilliameufrasio/release-workflows/.github/workflows/go-tag-release.yml@v1
+    with:
+      tool: herdr-recall
+      package: ./cmd/agent ./cmd/recall
